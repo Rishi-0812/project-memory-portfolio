@@ -1,0 +1,29 @@
+name: project-memory
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg17-trixie
+    environment:
+      POSTGRES_DB: project_memory
+      POSTGRES_USER: project_memory
+      POSTGRES_PASSWORD: ${PROJECT_MEMORY_DB_PASSWORD:?Set PROJECT_MEMORY_DB_PASSWORD for local development}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - project_memory_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U project_memory -d project_memory"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.31.5
+    environment:
+      MP_ALLOWED_HOSTS: "localhost,127.0.0.1"
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+
+volumes:
+  project_memory_postgres_data:

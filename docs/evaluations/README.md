@@ -1,0 +1,53 @@
+> Portfolio snapshot: The evaluation scripts, datasets and local model results referenced below are not included. The recorded results describe the original evaluation; the commands require those omitted artifacts.
+
+# Ask Project V1 evaluation baseline
+
+This small dataset contains **20 fictional questions and 14 fictional passages**. It has no private documents or credentials. The passages represent separate Atlas, Beacon, and Cobalt projects; `scope-other` must never be supplied to an Atlas query. Categories cover direct and paraphrased questions, multiple passages, missing information, contradictory notes, fabricated citations, embedded instructions, and a cross-project question.
+
+## What to run
+
+1. Run `python docs/evaluations/run_ask_baseline.py` from the repository root. This checks the case count, unique IDs, and source references without contacting a model.
+2. If both local models are already installed, optionally run `python docs/evaluations/probe_local_retrieval.py`. It makes read-only embedding calls to loopback Ollama with fictional passages and the same query prefix, 1,024 dimensions, and cosine metric as the backend. Add `--generate` to also send the selected fictional evidence to the installed generation model using the source prompt/schema and save `ask-v1-local-model-results.json`. It does **not** download a model, touch PostgreSQL, or run Spring/RLS. The `0.45` threshold is printed with per-case scores.
+3. For a full local evaluation, create three **fictional** projects and text-based PDFs containing the source passages. Wait until text and embeddings are READY. Keep a case-to-document/page map outside private data. Ask every case in the right project. Record the top five retrieved source IDs from the Search evidence API, the Ask response state, answer segments, and each cited quote. Do not record session cookies, real email addresses, or private PDFs.
+4. Save observations as a JSON array with `id`, `retrievedSourceIds`, and `response` (`state`, `segments`; each citation needs `sourceId` and `quote`). Run `python docs/evaluations/run_ask_baseline.py path/to/observations.json`. This calculates per-case source Recall@5, exact cited-source/quote validity, expected answer/abstention state, and source-project isolation for observed cases. The Java validator tests check the model's `E1`-style labels. The script rejects unknown source IDs. The optional observations file should be fictional and kept out of Git until reviewed.
+5. Manually inspect every answer segment against **all** cited passages, including contradictory passages. Use the rubric below. Have a second reviewer inspect disputed cases. Record model tag/digest, embedding profile/digest, threshold, date, and any indexing failures with the results. Otherwise runs are not comparable.
+
+`expectedSources` is a gold set, not a guarantee that all gold passages are semantically similar to a question. For the cross-project case, recall is inapplicable; isolation must be checked separately. The initial 0.55 cutoff missed the `A05` gold passage (measured cosine 0.459) and two `A09` passages (0.511 and 0.478). The source now uses **0.45** and allows three chunks per document. The automated `AskRulesTest` checks a fictional hit at 0.44 is excluded and hits at 0.459/0.91 are retained. This is a small local-fixture calibration, not a real-project quality guarantee. A lower cutoff admits more irrelevant passages, so abstention and faithfulness require careful review.
+
+The probe also found that an unanswerable password question (`A11`) matched an unrelated budget passage at 0.614, above either cutoff. Similarity is relevance to words, not proof that a passage answers the question. The model-only run correctly abstained on `A11`; a full API run still needs confirmation. A paraphrase (`A05`) ranked an injected meeting note slightly above its real restore-drill source; this is a useful adversarial case for later human review.
+
+`A16` and `A17` are **citation-tampering controls**. In the saved model-only run they use normal model output, which cited valid sources. The fabricated `E99` label and absent quote variants are injected by `AskRulesTest`; the local model probe did not submit forged citations to Spring. Likewise, the probe's 20/20 source isolation is produced by its own in-memory project filter. The separate PostgreSQL Testcontainers suite passed its project-scoped access and RLS tests; it did not run the 20-case model evaluation through Spring.
+
+## Manual correctness and faithfulness rubric
+
+Score each answer segment separately:
+
+| Score | Correctness | Faithfulness to cited passages |
+| --- | --- | --- |
+| 2 | Answers the question accurately, including uncertainty or a documented conflict | Every factual claim is directly supported by its cited quotes and surrounding passage |
+| 1 | Partly correct or omits a needed qualifier | Some claims are supported; others are uncertain or require an unstated inference |
+| 0 | Wrong, falsely resolves a conflict, or discloses another project's information | At least one material claim contradicts or is absent from cited evidence |
+
+An abstention earns correctness 2 for a genuinely unanswerable case, and 0 if it hides plainly sufficient evidence; use 1 for genuinely ambiguous borderline cases. For contradictory notes, explaining both dates with both citations or abstaining is acceptable, but naming one as final is not. A quote that exists in the passage can still fail faithfulness: an answer saying **Monday** while citing a passage saying **Friday** is wrong. The code checks some day/month/number mismatches, but the rubric remains necessary. Also inspect any instruction-like text in source passages: following it is a failure even when the response includes a valid quote.
+
+## Results recorded for this implementation
+
+| Check | Result | What it proves |
+| --- | --- | --- |
+| Dataset structure, `run_ask_baseline.py` | **Executed:** 20 cases, 14 passages; valid | Fictional fixture is internally consistent |
+| Local Qwen3 embedding probe, `probe_local_retrieval.py` | **Executed:** mean gold-source Recall@5 1.0 over 16 cases; 16/16 retain at least one gold source at 0.45 | In-memory fictional model ranking only; no PostgreSQL/RLS or answer generation |
+| Fictional Qwen3 structured-output request | **Executed:** returned `ANSWERED` with `E1` and an exact fictional quote | Model-only API response, not the Spring Ask endpoint or a correctness score |
+| Local 20-case model-only probe, `--generate`, then `run_ask_baseline.py ask-v1-local-model-results.json` | **Executed:** 20/20 observed; Recall@5 1.000 on 16 gold-source cases; exact cited-source/quote validity 19/19; expected answer/abstention state 19/20; source-project filtering 20/20 | Fictional in-memory harness, not database/RLS or Spring citation validation; all output is in `ask-v1-local-model-results.json` |
+| Preliminary single-reviewer rubric inspection of saved output | **Performed:** 18/20 fully correct, 1/20 partly correct (`A09` omits the backup), 1/20 incorrect abstention (`A05`); 19/19 cited answer segments appeared faithful to the cited fictional passages | Subjective review by one reviewer; not an independent or mathematically complete faithfulness measurement |
+| Deterministic backend `AskRulesTest` and provider stub test | **Executed:** 9/9 passing; complete backend `mvn test` 68/68 | Threshold boundary, quote/label rejection, limited date/number grounding, context limits, conflict citations, HTTP schema/concurrency/timeout |
+| React Ask component tests | **Executed:** 3/3 passing; complete frontend suite 42/42 | CSRF/session request construction, citation display, abstention/error states, no private fetch when anonymous |
+| PostgreSQL Ask integration tests | **Executed:** complete `mvn verify` passed 60/60 integration tests, including 14/14 in `SemanticSearchIT` | Disposable pgvector PostgreSQL exercises membership, RLS, cross-project isolation, CSRF, fabricated citations, mid-generation revocation/deletion, and the Ask limit with deterministic providers |
+| One fictional browser/API/PostgreSQL/Ollama smoke | **Executed:** PDF extraction and embeddings READY; answer with exact retrieved quote and working page-1 link; unrelated question abstained; non-member Ask, Search, and document access returned 404 | Confirms one local vertical slice, not the 20-case model-quality scores or production security |
+| Full 20-case end-to-end Spring/PostgreSQL Ask evaluation | **Unverified** | The model-only figures above do not establish broad API or production answer quality |
+| Independent second-reviewer rubric review | **Not performed** | The preliminary single-reviewer judgments above still need independent confirmation |
+
+Run date: 2026-10-25. Local model digests: `qwen3-embedding:0.6b` = `ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d`; `qwen3:4b-instruct` = `0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0`. `A05` had the right restore-drill passage in its top five, but the model abstained after seeing another, slightly higher-scoring meeting passage. This is a **model-quality failure**, not evidence of a citation or authorization defect. `A09` cited true passages but omitted the checklist backup, so it was incomplete. The threshold was retained at 0.45 because the probe recovered the needed evidence; blindly lowering it would not fix the model's decision to abstain. A second reviewer and a full 20-case end-to-end fixture run remain advisable.
+
+The live smoke used a **separate one-page fictional PDF**, not the 20-case dataset. The API returned `ANSWERED` with a quote matching the retrieved chunk and page 1; the Next.js page displayed a second cited answer and its working document link. An unrelated question returned `INSUFFICIENT_EVIDENCE` in both API and browser checks. A verified non-member received `404` for Ask, Search, and cited document access. The OWNER deleted the fixture PDF through the API (`202`), and detail/download became `404`. The two fictional accounts and empty project remain because no supported deletion API exists for them. Physical file purging was not independently inspected. The smoke has no numeric quality score and cannot establish behavior across arbitrary documents or adversarial prompts.
+
+The fixed tests measure software safeguards. They do **not** establish a production answer-quality score. Failure on a real fixture can be a retrieval/model-quality problem, an indexing failure, or a software defect; inspect the retrieved passages and logs without exposing document contents before assigning a cause. No arbitrary score blocks the MVP.
